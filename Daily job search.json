@@ -1,0 +1,148 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {}
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -48,
+        -64
+      ],
+      "id": "1e565870-8b12-40b4-b107-6d1d3ab3e128",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "actorSource": "store",
+        "actorId": {
+          "__rl": true,
+          "value": "https://console.apify.com/actors/hMvNSpz3JnHgl5jkh/runs/ydLsyWxCfLy6zzaFW#output",
+          "mode": "url"
+        },
+        "customBody": "{\n    \"positionsKeywords\": [\"internship\", \"intern\"],\n    \"country\": \"IN\",\n    \"location\": \"Hyderabad\",\n    \"maxItems\": 25\n}"
+      },
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 1,
+      "position": [
+        160,
+        -64
+      ],
+      "id": "f92f0a66-ca39-41c4-a33a-06dd093391ce",
+      "name": "Run an Actor",
+      "credentials": {
+        "apifyApi": {
+          "id": "E51dEZOomFI4S5Zd",
+          "name": "Apify account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "Datasets",
+        "datasetId": "={{ $('Run an Actor').item.json.defaultDatasetId }}"
+      },
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 1,
+      "position": [
+        368,
+        -64
+      ],
+      "id": "d944b76a-1de5-4ee8-af11-f3e465c29d7d",
+      "name": "Get dataset items",
+      "credentials": {
+        "apifyApi": {
+          "id": "E51dEZOomFI4S5Zd",
+          "name": "Apify account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get all the job items from the previous node\nconst jobs = $('Get dataset items').all();\n\n// Start building the HTML string\nlet html = \"<h2>Here are your top internship opportunities for today!</h2><hr>\";\n\n// Loop through each job and add it to the HTML string\nfor (const item of jobs) {\n  const job = item.json;\n  html += `\n    <h3><a href=\"${job.url}\">${job.positionName}</a></h3>\n    <p>\n      <strong>Company:</strong> ${job.company}<br>\n      <strong>Location:</strong> ${job.location}\n    </p>\n    <hr>\n  `;\n}\n\n// Return a new single item that contains our final HTML\nreturn [\n  {\n    json: {\n      emailBody: html\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        -64
+      ],
+      "id": "a03c9b43-6132-4c2a-b4ff-97adc3c2115a",
+      "name": "Code"
+    },
+    {
+      "parameters": {
+        "sendTo": "your-email@example.com",
+        "subject": "daily jobs",
+        "message": "={{ $json.emailBody }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        784,
+        -64
+      ],
+      "id": "8cec8a53-e28a-4413-a86a-90789321ea97",
+      "name": "Send a message",
+      "webhookId": "2ac7eb84-4ae1-4688-8a89-93b277ac4d84",
+      "credentials": {}
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Run an Actor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run an Actor": {
+      "main": [
+        [
+          {
+            "node": "Get dataset items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get dataset items": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f517cbfc01dfee0fba9a5e7c32541100907b574568d672792ad8568699e76f77"
+  }
+}

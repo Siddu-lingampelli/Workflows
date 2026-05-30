@@ -1,0 +1,114 @@
+{
+"nodes": [
+{
+"parameters": {
+"triggerTimes": {
+"item": [
+{
+"mode": "custom",
+"cronExpression": "0 9,18 * * *"
+}
+]
+}
+},
+"id": "c93dba7b-a9e9-4240-a4e7-357843301883",
+"name": "Daily Trigger",
+"type": "n8n-nodes-base.cron",
+"typeVersion": 1,
+"position": [
+-360,
+-160
+]
+},
+{
+"parameters": {
+"url": "https://gnews.io/api/v4/top-headlines?lang=en&country=in&max=10&apikey=YOUR_GNEWS_API_KEY",
+"options": {}
+},
+"id": "86e7e08b-3ec3-48fa-8f9b-d6a60fb91399",
+"name": "Fetch News",
+"type": "n8n-nodes-base.httpRequest",
+"typeVersion": 1,
+"position": [
+-40,
+-160
+]
+},
+{
+"parameters": {
+"functionCode": "// Take top 5 articles\nconst articles = $json[\"articles\"].slice(0, 5);\n\nlet prompt = `\\nnews\\n`;\n\n// Add all articles to the text\nfor (let i = 0; i < articles.length; i++) {\n  const a = articles[i];\n  prompt += `\\\\n\\\\nNews ${i + 1}:\\\\nTitle: ${a.title}\\\\nDescription: ${a.description || \\"No description\\"}\\\\nSource: ${a.source.name}`;\n}\n\nreturn [{ content: prompt }];\n"
+},
+"id": "f96b2279-39ed-4acb-8215-0999c9441d48",
+"name": "Prepare for Gemini",
+"type": "n8n-nodes-base.function",
+"typeVersion": 1,
+"position": [
+360,
+-160
+]
+},
+{
+"parameters": {
+"sendTo": "[your-email@example.com](mailto:your-email@example.com)",
+"subject": "=AI Summary from Workflow",
+"message": "={{ $json.content.replace(/\\n/g, '<br>') }}",
+"options": {}
+},
+"type": "n8n-nodes-base.gmail",
+"typeVersion": 2.1,
+"position": [
+660,
+-160
+],
+"id": "6a4896df-afd5-4b61-a3c1-2e285ab4dd7b",
+"name": "Send a message",
+"webhookId": "e090c8b6-403f-4a98-8636-dbc424929ee0",
+"credentials": {
+"gmailOAuth2": {
+"id": "2HE8vpfwSIhVDQPR",
+"name": "Gmail account"
+}
+}
+}
+],
+"connections": {
+"Daily Trigger": {
+"main": [
+[
+{
+"node": "Fetch News",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Fetch News": {
+"main": [
+[
+{
+"node": "Prepare for Gemini",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Prepare for Gemini": {
+"main": [
+[
+{
+"node": "Send a message",
+"type": "main",
+"index": 0
+}
+]
+]
+}
+},
+"pinData": {},
+"meta": {
+"templateCredsSetupCompleted": true,
+"instanceId": "062a3a67e6b4184482a216016e99ed559b2781575b3287b3a77910e3f02bd836"
+}
+}

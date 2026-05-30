@@ -1,0 +1,375 @@
+{
+"nodes": [
+{
+"parameters": {
+"fromEmail": "[support@techcorp.com](mailto:support@techcorp.com)",
+"toEmail": "={{ $[json.to](http://json.to/) }}",
+"subject": "={{ $json.subject }}",
+"emailFormat": "text",
+"text": "={{ $json.body }}",
+"options": {
+"appendAttribution": false
+}
+},
+"id": "afec1124-23d6-4e0c-9604-d26a3db35215",
+"name": "Send Email - Auto Reply",
+"type": "n8n-nodes-base.emailSend",
+"typeVersion": 2.1,
+"position": [
+528,
+320
+],
+"webhookId": "0a1939c0-a839-4ca0-9a98-11e8ced969cb",
+"credentials": {
+"smtp": {
+"id": "1dCw4BFwpv5MNpOc",
+"name": "SMTP account 2"
+}
+}
+},
+{
+"parameters": {
+"conditions": {
+"options": {
+"caseSensitive": true,
+"leftValue": "",
+"typeValidation": "strict",
+"version": 1
+},
+"conditions": [
+{
+"id": "quality-check",
+"leftValue": "={{ $json.body.length }}",
+"rightValue": 50,
+"operator": {
+"type": "number",
+"operation": "gt"
+}
+},
+{
+"id": "no-error",
+"leftValue": "={{ $json.body }}",
+"rightValue": "error",
+"operator": {
+"type": "string",
+"operation": "notContains",
+"caseSensitive": false
+}
+}
+],
+"combinator": "and"
+},
+"options": {}
+},
+"id": "163868ac-104f-472d-8fee-0a7c11a43124",
+"name": "IF - Quality Check Response",
+"type": "n8n-nodes-base.if",
+"typeVersion": 2,
+"position": [
+272,
+336
+]
+},
+{
+"parameters": {
+"jsCode": "// The input to this node is ONLY the AI's text from the Basic LLM Chain.\nconst aiResponse = $input.item.json.text || '';\n\n// To get the sender's info, we MUST reach back to the node that extracted it.\nconst originalEmailData = $('Code - Extract Email Data').item.json;\n\n// Clean up the AI's raw text and add a professional signature.\nlet cleanResponse = aiResponse.trim();\nif (!cleanResponse.toLowerCase().includes('best regards')) {\n  cleanResponse += '\\n\\nBest regards,\\nThe TechCorp Support Team';\n}\n\n// Now, build the final email object using data from BOTH sources.\nreturn {\n  json: {\n    to: originalEmailData.senderEmail,\n    subject: `Re: ${originalEmailData.subject}`,\n    body: cleanResponse\n  }\n};"
+},
+"id": "ff006faf-d49c-463c-998b-f7adbf45321f",
+"name": "Code - Format Email Response",
+"type": "n8n-nodes-base.code",
+"typeVersion": 2,
+"position": [
+512,
+96
+]
+},
+{
+"parameters": {
+"jsCode": "// All data from previous steps is now in one object\nconst item = $input.item.json;\n\n// Extract the company name for the prompt\nconst companyName = (item.companyKnowledge.split('\\n')[0] || 'the company').replace('Company: ', '');\n\n// Create the prompt using the combined data\nconst aiPrompt = `You are a helpful and intelligent email assistant for ${companyName}.\\nYour task is to provide a relevant and friendly response to the user's email.\\n\\n---\\n**INCOMING EMAIL DETAILS:**\\n- From: ${item.senderName}\\n- Subject: ${item.subject}\\n- Message Body: \\"${item.emailBody}\\"\\n\\n---\\n**COMPANY KNOWLEDGE BASE:**\\n${item.companyKnowledge}\\n\\n---\\n**INSTRUCTIONS (VERY IMPORTANT):**\\n1.  **First, determine the user's intent.** Are they asking a specific question about the company, or is it a more general message?\\n2.  **If their question can be answered using the COMPANY KNOWLEDGE BASE, use that information to provide a factual and helpful response.**\\n3.  **If their question is NOT in the knowledge base (like asking for a job, or just saying hello), then IGNORE the knowledge base and have a normal, friendly, and helpful conversation.** Do not just say you can't find the information.\\n4.  Maintain a ${item.responseTone} tone.\\n---\\n\\nGenerate the email response body now:`;\n\n// Return the final prompt AND pass all previous data along for later use\nreturn {\n  json: {\n    ...item,\n    prompt: aiPrompt\n  }\n};"
+},
+"id": "c0441fbb-bfcd-4459-81a9-260e0af83499",
+"name": "Code - Build AI Prompt",
+"type": "n8n-nodes-base.code",
+"typeVersion": 2,
+"position": [
+-16,
+96
+]
+},
+{
+"parameters": {
+"assignments": {
+"assignments": [
+{
+"id": "knowledge-base",
+"name": "companyKnowledge",
+"value": "=I am an AI email assistant for this workspace.\nI provide clear and professional responses based on the available context.\nFor direct support, please reply to this email thread.\n",
+"type": "string"
+},
+{
+"id": "response-tone",
+"name": "responseTone",
+"value": "professional, friendly, helpful",
+"type": "string"
+}
+]
+},
+"includeOtherFields": true,
+"options": {}
+},
+"id": "ed817b14-3772-4e38-a5c6-8998b78141a4",
+"name": "Set - Company Knowledge Base",
+"type": "n8n-nodes-base.set",
+"typeVersion": 3.3,
+"position": [
+16,
+320
+]
+},
+{
+"parameters": {
+"jsCode": "// This code receives data from the Gmail Trigger node.\nconst emailData = $input.item.json;\n\n// The 'From' field often looks like: \"Sender Name [sender@example.com](mailto:sender@example.com)\"\n// We need to extract both parts.\nconst fromField = emailData.From || '';\n\n// This regular expression separates the name and the email address.\nconst match = fromField.match(/(.*)<(.*)>/);\n\nlet senderName = 'there'; // A default name if parsing fails.\nlet senderEmail = fromField; // Default to the full string if it can't be parsed.\n\nif (match && match.length === 3) {\n  // If the regex is successful, assign the extracted parts.\n  // .replace(/\"/g, '') removes any extra quotes around the name.\n  senderName = match[1].trim().replace(/\"/g, '') || 'there';\n  senderEmail = match[2].trim();\n}\n\n// Get the subject and use the \"snippet\" as the plain-text email body.\nconst subject = emailData.Subject || 'No Subject';\nconst emailBody = emailData.snippet || '';\n\n// Return a clean, organized object for the next nodes to use.\nreturn {\n  json: {\n    senderName: senderName,\n    senderEmail: senderEmail,\n    subject: subject,\n    emailBody: emailBody\n  }\n};"
+},
+"id": "00cb669f-4265-4f9b-834d-0791c14028d3",
+"name": "Code - Extract Email Data",
+"type": "n8n-nodes-base.code",
+"typeVersion": 2,
+"position": [
+-208,
+320
+]
+},
+{
+"parameters": {
+"conditions": {
+"options": {
+"caseSensitive": true,
+"leftValue": "",
+"typeValidation": "strict",
+"version": 2
+},
+"conditions": [
+{
+"id": "d1c65ae4-7015-4d0d-9d08-9e3ca15db1be",
+"leftValue": "={{ $json.From.toLowerCase() }}",
+"rightValue": "noreply",
+"operator": {
+"type": "string",
+"operation": "notContains"
+}
+},
+{
+"id": "6480ae49-1807-4cbb-9de4-05b1d6b13491",
+"leftValue": "={{ $json.Subject.toLowerCase() }}",
+"rightValue": "auto",
+"operator": {
+"type": "string",
+"operation": "notContains"
+}
+}
+],
+"combinator": "and"
+},
+"options": {}
+},
+"type": "n8n-nodes-base.if",
+"typeVersion": 2.2,
+"position": [
+-480,
+336
+],
+"id": "90f5d3e0-9140-42d6-81b3-93ae78e0f97c",
+"name": "If"
+},
+{
+"parameters": {
+"promptType": "define",
+"text": "={{ $json.prompt }}",
+"batching": {}
+},
+"type": "@n8n/n8n-nodes-langchain.chainLlm",
+"typeVersion": 1.7,
+"position": [
+160,
+96
+],
+"id": "5a0ad33b-c2d9-4789-aee4-f9174e24b729",
+"name": "Basic LLM Chain"
+},
+{
+"parameters": {
+"model": "llama-3.3-70b-versatile",
+"options": {}
+},
+"type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+"typeVersion": 1,
+"position": [
+160,
+544
+],
+"id": "03830213-3667-4317-8fdc-3939afff87e4",
+"name": "Groq Chat Model",
+"credentials": {
+"groqApi": {
+"id": "pGyPuz1IO89WL5cp",
+"name": "Groq account 2"
+}
+}
+},
+{
+"parameters": {
+"rule": {
+"interval": [
+{}
+]
+}
+},
+"type": "n8n-nodes-base.scheduleTrigger",
+"typeVersion": 1.2,
+"position": [
+-512,
+96
+],
+"id": "91a851ae-0a02-4e7c-9f79-577a446abded",
+"name": "Schedule Trigger"
+},
+{
+"parameters": {
+"operation": "getAll",
+"filters": {}
+},
+"type": "n8n-nodes-base.gmail",
+"typeVersion": 2.1,
+"position": [
+-256,
+96
+],
+"id": "daf797b3-057d-47d3-b366-e9c15b6ec139",
+"name": "Get many messages",
+"webhookId": "34efc9c7-f0d0-4eeb-b6f9-3dff4aea4fea",
+"credentials": {
+"gmailOAuth2": {
+"id": "oSsTJBt9uaHVXf3q",
+"name": "Gmail account 4"
+}
+}
+}
+],
+"connections": {
+"IF - Quality Check Response": {
+"main": [
+[
+{
+"node": "Send Email - Auto Reply",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Code - Format Email Response": {
+"main": [
+[
+{
+"node": "IF - Quality Check Response",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Code - Build AI Prompt": {
+"main": [
+[
+{
+"node": "Basic LLM Chain",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Set - Company Knowledge Base": {
+"main": [
+[
+{
+"node": "Code - Build AI Prompt",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Code - Extract Email Data": {
+"main": [
+[
+{
+"node": "Set - Company Knowledge Base",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"If": {
+"main": [
+[
+{
+"node": "Code - Extract Email Data",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Basic LLM Chain": {
+"main": [
+[
+{
+"node": "Code - Format Email Response",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Groq Chat Model": {
+"ai_languageModel": [
+[
+{
+"node": "Basic LLM Chain",
+"type": "ai_languageModel",
+"index": 0
+}
+]
+]
+},
+"Schedule Trigger": {
+"main": [
+[
+{
+"node": "Get many messages",
+"type": "main",
+"index": 0
+}
+]
+]
+},
+"Get many messages": {
+"main": [
+[
+{
+"node": "If",
+"type": "main",
+"index": 0
+}
+]
+]
+}
+},
+"pinData": {},
+"meta": {
+"templateCredsSetupCompleted": true,
+"instanceId": "f517cbfc01dfee0fba9a5e7c32541100907b574568d672792ad8568699e76f77"
+}
+}
