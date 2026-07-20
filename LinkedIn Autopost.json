@@ -1,0 +1,819 @@
+{
+  "name": "Daily LinkedIn Post (Production v2)",
+  "description": null,
+  "isArchived": false,
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "custom",
+              "cronExpression": "0 9 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Daily Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "url": "https://hacker-news.firebaseio.com/v0/topstories.json",
+        "options": {}
+      },
+      "name": "Hacker News",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "url": "https://dev.to/api/articles?per_page=30&top=1",
+        "options": {}
+      },
+      "name": "Dev.to",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "url": "https://api.rss2json.com/v1/api.json?rss_url=https://techcrunch.com/feed/",
+        "options": {}
+      },
+      "name": "TechCrunch RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "url": "https://api.rss2json.com/v1/api.json?rss_url=https://feeds.arstechnica.com/arstechnica/index.xml",
+        "options": {}
+      },
+      "name": "Ars Technica RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "url": "https://api.rss2json.com/v1/api.json?rss_url=https://www.theverge.com/rss/index.xml",
+        "options": {}
+      },
+      "name": "The Verge RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {},
+      "name": "Merge Sources",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2
+    },
+    {
+      "parameters": {
+        "functionCode": "// Normalize + Dedup + Score + Select best topic\n// Function node v1 uses `items` variable directly\nconst allArticles = [];\n\nfor (const item of items) {\n  const j = item.json || {};\n  \n  // Case 1: rss2json response (TechCrunch, Ars Technica, The Verge)\n  // Structure: { status: \"ok\", items: [{title, link, pubDate, description, ...}] }\n  if (j.items && Array.isArray(j.items)) {\n    for (const a of j.items) {\n      allArticles.push({\n        title: (a.title || '').trim(),\n        description: a.description || a.content || '',\n        source: (a.source || a.author || 'RSS Feed'),\n        url: a.link || a.url || '',\n        pubDate: a.pubDate || a.isoDate || ''\n      });\n    }\n    continue;\n  }\n  \n  // Case 2: Dev.to API response\n  // Structure: [{title, description, url, published_at, user: {name}, ...}]\n  if (Array.isArray(j) || (j.title && j.url && j.published_at)) {\n    const arr = Array.isArray(j) ? j : [j];\n    for (const a of arr) {\n      allArticles.push({\n        title: (a.title || '').trim(),\n        description: a.description || '',\n        source: (a.user && a.user.name) ? a.user.name : 'Dev.to',\n        url: a.url || '',\n        pubDate: a.published_at || a.created_at || ''\n      });\n    }\n    continue;\n  }\n  \n  // Case 3: Hacker News (array of story IDs) \u2014 skip, no titles\n  // Structure: [12345, 12346, ...]\n  if (Array.isArray(j)) {\n    continue; // Skip HN IDs \u2014 can't use them without fetching details\n  }\n  \n  // Case 4: Already normalized article\n  if (j.title && j.url) {\n    allArticles.push({\n      title: j.title,\n      description: j.description || '',\n      source: j.source || 'Unknown',\n      url: j.url,\n      pubDate: j.pubDate || j.publishedAt || ''\n    });\n    continue;\n  }\n  \n  // Case 5: GNews response ({ articles: [...] })\n  if (j.articles && Array.isArray(j.articles)) {\n    for (const a of j.articles) {\n      allArticles.push({\n        title: (a.title || '').trim(),\n        description: a.description || '',\n        source: (a.source && a.source.name) ? a.source.name : 'GNews',\n        url: a.url || '',\n        pubDate: a.publishedAt || ''\n      });\n    }\n    continue;\n  }\n}\n\n// Dedup\nconst seen = new Set();\nconst unique = [];\nfor (const a of allArticles) {\n  if (!a.title || seen.has(a.title.toLowerCase())) continue;\n  seen.add(a.title.toLowerCase());\n  unique.push(a);\n}\n\n// Score each article\nconst scored = unique.map(a => {\n  let score = 0;\n  const text = (a.title + ' ' + a.description).toLowerCase();\n\n  if (/ai|artificial intelligence|llm|gpt|machine learning|neural|model|transformer|gemini|claude|openai|anthropic/.test(text)) score += 3;\n  if (/github|open.?source|developer|api|sdk|framework|docker|kubernetes|cloud|aws|azure|gcp/.test(text)) score += 2;\n  if (/security|breach|vulnerability|outage|incident|failure|bug|crash/.test(text)) score += 2;\n  if (/launch|release|announce|update|new|beta|preview/.test(text)) score += 1;\n  if (/regulation|policy|law|governance|ethics|safety/.test(text)) score += 1;\n  if (/gossip|celebrity|movie|sport|cricket|football|bollywood|hollywood|entertainment/.test(text)) score -= 5;\n  if (/crypto|bitcoin|nft|token|coin/.test(text)) score -= 2;\n  if (a.pubDate) {\n    try {\n      const hours = (Date.now() - new Date(a.pubDate).getTime()) / 3600000;\n      if (hours < 12) score += 2;\n      else if (hours < 24) score += 1;\n    } catch(e) {}\n  }\n  if ((a.description || '').length > 200) score += 1;\n\n  return { ...a, score };\n});\n\nscored.sort((a, b) => b.score - a.score);\n\n// Fallback if no articles\nif (scored.length === 0) {\n  return [{ json: {\n    bestTitle: 'No articles found today',\n    bestSource: 'N/A',\n    bestUrl: '',\n    bestDescription: 'All RSS feeds may be offline',\n    pillar: 'Tech Industry Analysis',\n    score: 0,\n    allArticles: [],\n    llmContext: 'No articles available today. Write a general LinkedIn post about a recent tech development.'\n  }}];\n}\n\nconst top5 = scored.slice(0, 5);\nconst best = top5[0];\n\nconst context = top5.map((a, i) => {\n  return 'Article ' + (i+1) + ' (score: ' + a.score + '):\\nTitle: ' + a.title + '\\nSource: ' + a.source + '\\nDescription: ' + (a.description || 'N/A').substring(0, 300) + '\\nURL: ' + (a.url || '') + '\\n';\n}).join('\\n---\\n');\n\nlet pillar = 'Tech Industry Analysis';\nconst text = (best.title + ' ' + best.description).toLowerCase();\nif (/ai|llm|gpt|model|gemini|claude|openai|anthropic|machine learning/.test(text)) pillar = 'AI & Technology Launches';\nelse if (/api|docker|kubernetes|cloud|backend|devops|architecture|security|performance/.test(text)) pillar = 'Software Engineering & Technical Insights';\n\nreturn [{ json: {\n  bestTitle: best.title,\n  bestSource: best.source,\n  bestUrl: best.url || '',\n  bestDescription: best.description || '',\n  pillar: pillar,\n  score: best.score,\n  allArticles: scored.slice(0, 10).map(a => ({ title: a.title, source: a.source, score: a.score })),\n  llmContext: context\n}}];"
+      },
+      "name": "Score & Select",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "functionCode": "// Build LLM prompt from scored articles\nconst data = $json;\nconst context = data.llmContext || 'No articles available';\n\nreturn [{ json: { content: context, topic: data.bestTitle, pillar: data.pillar } }];"
+      },
+      "name": "Build LLM Prompt",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Act as a senior LinkedIn editor with 15+ years of experience helping executives, founders, and industry professionals publish thoughtful, high-performing content.\n\nYour goal is not to maximize virality. Your goal is to maximize credibility, professionalism, engagement quality, and long-term personal brand.\n\nUse the articles below to identify the SINGLE most valuable topic for developers and engineers. Then write ONE LinkedIn post about that topic.\n\nEditorial Standards:\n- Write like an experienced human, not an AI\n- Never use cliches, filler, or generic motivational language\n- Stay focused on one central idea throughout the post\n- Never combine unrelated topics\n- Every paragraph should naturally lead to the next\n- Use short paragraphs for mobile readability\n- Avoid emojis unless specifically requested\n- Do not exaggerate or speculate\n\nFor Sensitive or Breaking News:\n- Assume investigations may still be ongoing\n- Never imply guilt before facts are established\n- Use neutral, fact-based language\n- Shift the discussion from blaming individuals or companies to examining broader industry lessons\n- Be respectful and avoid sensationalism or engagement bait\n\nStructure:\n1. Hook - concise factual opening\n2. Why it matters\n3. One thoughtful insight or lesson\n4. Broader industry implication\n5. End with one discussion-provoking question\n\nWriting Style:\n- Professional, Calm, Analytical, Thoughtful, Nuanced, Credible, Natural\n\nAVOID these phrases:\n- \"I couldn't help but think...\"\n- \"I'm still trying to wrap my head around...\"\n- \"This really got me thinking...\"\n- \"Game changer\"\n- \"Mind blowing\"\n- \"In today's fast-paced world\"\n- \"Let's dive in\"\n- Generic motivational language\n- Repetition\n\nLength: 120-180 words\nShort paragraphs for mobile\n\nQuality Checklist (verify before output):\n- One core message only\n- No speculation or unsupported claims\n- Professional and credible\n- Adds genuine insight\n- Ending encourages meaningful discussion\n- 120-180 words\n- Mobile-friendly short paragraphs\n\nOnly output the final polished LinkedIn post. No preamble, no explanation, no metadata.\n\nArticles:\n{{ $json.content }}",
+        "batching": {}
+      },
+      "name": "Generate Post (LLM)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9
+    },
+    {
+      "parameters": {
+        "functionCode": "// Format the final email with all required sections\nconst llmOutput = $json.text || $json.response || '';\n\n// Extract the post from LLM output (it should be just the post text)\nconst postText = llmOutput.trim();\n\n// Build source links from all items\nconst sourceLinks = $items().map(item => {\n  const j = item.json;\n  return `\u2022 ${j.bestTitle || j.title || 'N/A'} \u2014 ${j.bestSource || j.source || 'N/A'}\\n  ${j.bestUrl || j.url || ''}`;\n}).join('\\n').slice(0, 500);\n\n// Get the first item's data (best article)\nconst best = $items()[0]?.json || {};\n\nconst emailBody = `=== DAILY LINKEDIN POST DRAFT ===\n\n\ud83d\udccc SELECTED TOPIC: ${best.bestTitle || 'N/A'}\n\ud83d\udcca CONTENT PILLAR: ${best.pillar || 'N/A'}\n\u2b50 SELECTION SCORE: ${best.score || 'N/A'}/10\n\ud83c\udfaf WHY SELECTED: Highest technical value, developer relevance, and discussion potential\n\n\ud83d\udcce SOURCE LINKS:\n${sourceLinks || 'See articles above'}\n\n---\n\n\ud83d\udcdd LINKEDIN POST (copy-paste ready):\n\n${postText}\n\n---\n\n\ud83d\udccb PUBLISHING RECOMMENDATION:\n\u2022 Post time: 9:00-10:00 AM IST (peak engagement window)\n\u2022 Platform: LinkedIn personal profile\n\u2022 Do NOT add external links in post body (LinkedIn penalizes -60% reach)\n\u2022 Do NOT add hashtags unless trending topic\n\u2022 Keep formatting as-is for mobile readability\n\n\u2705 QUALITY CHECKLIST:\n[ ] Single topic only (no mixed topics)\n[ ] No AI clich\u00e9s (\"Let's dive in\", \"game changer\", etc.)\n[ ] No repetition or filler\n[ ] Original insight present\n[ ] Factually accurate\n[ ] Professional tone\n[ ] Valuable to developers\n[ ] Discussion-worthy closing question\n[ ] 120-180 words\n[ ] Mobile-friendly short paragraphs\n\n---\nGenerated by: Simplified Daily News (Free Tier)\nWorkflow: Daily LinkedIn Post Draft\nTimestamp: ${new Date().toISOString()}`;\n\nreturn [{ json: { emailBody: emailBody, postText: postText } }];"
+      },
+      "name": "Format Email",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "functionCode": "// Build Buffer GraphQL mutation with exact dueAt time\nconst postText = $json.text || $json.postText || '';\nconst channelId = '6a48dc135ab6d2f106a2e722';\n\n// Tomorrow 9:30 AM IST = 4:00 AM UTC\nconst tomorrow = new Date();\ntomorrow.setUTCDate(tomorrow.getUTCDate() + 1);\ntomorrow.setUTCHours(4, 0, 0, 0);\nconst dueAt = tomorrow.toISOString();\n\n// Build GraphQL mutation string\nconst escapedText = postText.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"').replace(/\\n/g, '\\\\n');\nconst query = `mutation {\n  createPost(input: {\n    text: \"${escapedText}\"\n    channelId: \"${channelId}\"\n    schedulingType: automatic\n    mode: customScheduled\n    dueAt: \"${dueAt}\"\n  }) {\n    ... on PostActionSuccess {\n      post { id text status dueAt }\n    }\n    ... on MutationError {\n      message\n    }\n  }\n}`;\n\nreturn [{ json: { body: { query: query } } }];"
+      },
+      "name": "Build Buffer Body",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.buffer.com",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Authorization",
+              "value": "Bearer eHbRNgMcpNxkFj-NmMmZVj4szitd1qpNonC6w6ISw7L"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {}
+      },
+      "name": "Post to Buffer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2
+    },
+    {
+      "parameters": {
+        "chatId": "6027583888",
+        "text": "={{ $json.emailBody }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "name": "Send a text message",
+      "credentials": {
+        "telegramApi": {
+          "id": "J2PCDl22gSll1YxO",
+          "name": "Telegram account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatMistralCloud",
+      "typeVersion": 1,
+      "name": "Mistral Cloud Chat Model",
+      "credentials": {
+        "mistralCloudApi": {
+          "id": "YEqUSzl2D8OVqN6a",
+          "name": "Mistral Cloud account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Daily Trigger": {
+      "main": [
+        [
+          {
+            "node": "Hacker News",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Dev.to",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "TechCrunch RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Ars Technica RSS",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "The Verge RSS",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [],
+        [],
+        [],
+        []
+      ]
+    },
+    "Hacker News": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dev.to": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "TechCrunch RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Ars Technica RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "The Verge RSS": {
+      "main": [
+        [
+          {
+            "node": "Merge Sources",
+            "type": "main",
+            "index": 4
+          }
+        ]
+      ]
+    },
+    "Merge Sources": {
+      "main": [
+        [
+          {
+            "node": "Score & Select",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score & Select": {
+      "main": [
+        [
+          {
+            "node": "Build LLM Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build LLM Prompt": {
+      "main": [
+        [
+          {
+            "node": "Generate Post (LLM)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Post (LLM)": {
+      "main": [
+        [
+          {
+            "node": "Format Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Buffer Body",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Format Email": {
+      "main": [
+        [
+          {
+            "node": "Send a text message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Buffer Body": {
+      "main": [
+        [
+          {
+            "node": "Post to Buffer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mistral Cloud Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Generate Post (LLM)",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "staticData": {
+    "node:Daily 9AM Trigger": {
+      "recurrenceRules": []
+    }
+  },
+  "nodeGroups": [],
+  "activeVersionId": "a4e05e24-c395-4abb-a198-ac160aba8a75",
+  "versionCounter": 131,
+  "triggerCount": 1,
+  "sourceWorkflowId": null,
+  "shared": [
+    {
+      "updatedAt": "2026-07-04T08:40:51.314Z",
+      "createdAt": "2026-07-04T08:40:51.314Z",
+      "role": "workflow:owner",
+      "workflowId": "ZB10KhztXXCFokBZ",
+      "projectId": "TJpFQwUqQvufmaZC",
+      "project": {
+        "updatedAt": "2026-06-03T14:08:40.859Z",
+        "createdAt": "2026-06-03T13:54:57.001Z",
+        "id": "TJpFQwUqQvufmaZC",
+        "name": "Siddu Lingampelli <siddulingampelli460@gmail.com>",
+        "type": "personal",
+        "icon": null,
+        "description": null,
+        "customTelemetryTags": [],
+        "creatorId": "fb88e2d2-ba46-4e2c-a76a-a8ebea1175a4"
+      }
+    }
+  ],
+  "tags": [],
+  "activeVersion": {
+    "updatedAt": "2026-07-05T20:10:55.000Z",
+    "createdAt": "2026-07-05T20:10:19.118Z",
+    "versionId": "a4e05e24-c395-4abb-a198-ac160aba8a75",
+    "workflowId": "ZB10KhztXXCFokBZ",
+    "nodes": [
+      {
+        "parameters": {
+          "triggerTimes": {
+            "item": [
+              {
+                "mode": "custom",
+                "cronExpression": "0 9 * * *"
+              }
+            ]
+          }
+        },
+        "id": "a5d81e88-b7f1-4d18-b35e-92527481b28c",
+        "name": "Daily Trigger",
+        "type": "n8n-nodes-base.cron",
+        "typeVersion": 1,
+        "position": [
+          -864,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "url": "https://hacker-news.firebaseio.com/v0/topstories.json",
+          "options": {}
+        },
+        "id": "1a93be65-e580-467b-aff2-4d82035a53ae",
+        "name": "Hacker News",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 1,
+        "position": [
+          -416,
+          160
+        ]
+      },
+      {
+        "parameters": {
+          "url": "https://dev.to/api/articles?per_page=30&top=1",
+          "options": {}
+        },
+        "id": "1ebb0cbc-41d6-4205-85ac-1255651762b1",
+        "name": "Dev.to",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 1,
+        "position": [
+          -400,
+          352
+        ]
+      },
+      {
+        "parameters": {
+          "url": "https://api.rss2json.com/v1/api.json?rss_url=https://techcrunch.com/feed/",
+          "options": {}
+        },
+        "id": "5b8f928f-70eb-4f17-8c54-3a6422dd57c3",
+        "name": "TechCrunch RSS",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 1,
+        "position": [
+          -416,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "url": "https://api.rss2json.com/v1/api.json?rss_url=https://feeds.arstechnica.com/arstechnica/index.xml",
+          "options": {}
+        },
+        "id": "094ca2eb-6cb4-4ad2-b7e5-c3b8393289f4",
+        "name": "Ars Technica RSS",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 1,
+        "position": [
+          -416,
+          704
+        ]
+      },
+      {
+        "parameters": {
+          "url": "https://api.rss2json.com/v1/api.json?rss_url=https://www.theverge.com/rss/index.xml",
+          "options": {}
+        },
+        "id": "5ba193a4-86f8-401a-aa84-78cce11ae30a",
+        "name": "The Verge RSS",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 1,
+        "position": [
+          -416,
+          896
+        ]
+      },
+      {
+        "parameters": {},
+        "id": "37e79d0d-b6bd-48fd-8a2e-529675520c3b",
+        "name": "Merge Sources",
+        "type": "n8n-nodes-base.merge",
+        "typeVersion": 2,
+        "position": [
+          -96,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "functionCode": "// Normalize + Dedup + Score + Select best topic\n// Function node v1 uses `items` variable directly\nconst allArticles = [];\n\nfor (const item of items) {\n  const j = item.json || {};\n  \n  // Case 1: rss2json response (TechCrunch, Ars Technica, The Verge)\n  // Structure: { status: \"ok\", items: [{title, link, pubDate, description, ...}] }\n  if (j.items && Array.isArray(j.items)) {\n    for (const a of j.items) {\n      allArticles.push({\n        title: (a.title || '').trim(),\n        description: a.description || a.content || '',\n        source: (a.source || a.author || 'RSS Feed'),\n        url: a.link || a.url || '',\n        pubDate: a.pubDate || a.isoDate || ''\n      });\n    }\n    continue;\n  }\n  \n  // Case 2: Dev.to API response\n  // Structure: [{title, description, url, published_at, user: {name}, ...}]\n  if (Array.isArray(j) || (j.title && j.url && j.published_at)) {\n    const arr = Array.isArray(j) ? j : [j];\n    for (const a of arr) {\n      allArticles.push({\n        title: (a.title || '').trim(),\n        description: a.description || '',\n        source: (a.user && a.user.name) ? a.user.name : 'Dev.to',\n        url: a.url || '',\n        pubDate: a.published_at || a.created_at || ''\n      });\n    }\n    continue;\n  }\n  \n  // Case 3: Hacker News (array of story IDs) \u2014 skip, no titles\n  // Structure: [12345, 12346, ...]\n  if (Array.isArray(j)) {\n    continue; // Skip HN IDs \u2014 can't use them without fetching details\n  }\n  \n  // Case 4: Already normalized article\n  if (j.title && j.url) {\n    allArticles.push({\n      title: j.title,\n      description: j.description || '',\n      source: j.source || 'Unknown',\n      url: j.url,\n      pubDate: j.pubDate || j.publishedAt || ''\n    });\n    continue;\n  }\n  \n  // Case 5: GNews response ({ articles: [...] })\n  if (j.articles && Array.isArray(j.articles)) {\n    for (const a of j.articles) {\n      allArticles.push({\n        title: (a.title || '').trim(),\n        description: a.description || '',\n        source: (a.source && a.source.name) ? a.source.name : 'GNews',\n        url: a.url || '',\n        pubDate: a.publishedAt || ''\n      });\n    }\n    continue;\n  }\n}\n\n// Dedup\nconst seen = new Set();\nconst unique = [];\nfor (const a of allArticles) {\n  if (!a.title || seen.has(a.title.toLowerCase())) continue;\n  seen.add(a.title.toLowerCase());\n  unique.push(a);\n}\n\n// Score each article\nconst scored = unique.map(a => {\n  let score = 0;\n  const text = (a.title + ' ' + a.description).toLowerCase();\n\n  if (/ai|artificial intelligence|llm|gpt|machine learning|neural|model|transformer|gemini|claude|openai|anthropic/.test(text)) score += 3;\n  if (/github|open.?source|developer|api|sdk|framework|docker|kubernetes|cloud|aws|azure|gcp/.test(text)) score += 2;\n  if (/security|breach|vulnerability|outage|incident|failure|bug|crash/.test(text)) score += 2;\n  if (/launch|release|announce|update|new|beta|preview/.test(text)) score += 1;\n  if (/regulation|policy|law|governance|ethics|safety/.test(text)) score += 1;\n  if (/gossip|celebrity|movie|sport|cricket|football|bollywood|hollywood|entertainment/.test(text)) score -= 5;\n  if (/crypto|bitcoin|nft|token|coin/.test(text)) score -= 2;\n  if (a.pubDate) {\n    try {\n      const hours = (Date.now() - new Date(a.pubDate).getTime()) / 3600000;\n      if (hours < 12) score += 2;\n      else if (hours < 24) score += 1;\n    } catch(e) {}\n  }\n  if ((a.description || '').length > 200) score += 1;\n\n  return { ...a, score };\n});\n\nscored.sort((a, b) => b.score - a.score);\n\n// Fallback if no articles\nif (scored.length === 0) {\n  return [{ json: {\n    bestTitle: 'No articles found today',\n    bestSource: 'N/A',\n    bestUrl: '',\n    bestDescription: 'All RSS feeds may be offline',\n    pillar: 'Tech Industry Analysis',\n    score: 0,\n    allArticles: [],\n    llmContext: 'No articles available today. Write a general LinkedIn post about a recent tech development.'\n  }}];\n}\n\nconst top5 = scored.slice(0, 5);\nconst best = top5[0];\n\nconst context = top5.map((a, i) => {\n  return 'Article ' + (i+1) + ' (score: ' + a.score + '):\\nTitle: ' + a.title + '\\nSource: ' + a.source + '\\nDescription: ' + (a.description || 'N/A').substring(0, 300) + '\\nURL: ' + (a.url || '') + '\\n';\n}).join('\\n---\\n');\n\nlet pillar = 'Tech Industry Analysis';\nconst text = (best.title + ' ' + best.description).toLowerCase();\nif (/ai|llm|gpt|model|gemini|claude|openai|anthropic|machine learning/.test(text)) pillar = 'AI & Technology Launches';\nelse if (/api|docker|kubernetes|cloud|backend|devops|architecture|security|performance/.test(text)) pillar = 'Software Engineering & Technical Insights';\n\nreturn [{ json: {\n  bestTitle: best.title,\n  bestSource: best.source,\n  bestUrl: best.url || '',\n  bestDescription: best.description || '',\n  pillar: pillar,\n  score: best.score,\n  allArticles: scored.slice(0, 10).map(a => ({ title: a.title, source: a.source, score: a.score })),\n  llmContext: context\n}}];"
+        },
+        "id": "97121dee-1eae-49f5-b6f8-14b2b0361fb0",
+        "name": "Score & Select",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 1,
+        "position": [
+          96,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "functionCode": "// Build LLM prompt from scored articles\nconst data = $json;\nconst context = data.llmContext || 'No articles available';\n\nreturn [{ json: { content: context, topic: data.bestTitle, pillar: data.pillar } }];"
+        },
+        "id": "29d4c882-c196-4285-8c4e-1f1a09ad8534",
+        "name": "Build LLM Prompt",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 1,
+        "position": [
+          288,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "promptType": "define",
+          "text": "=Act as a senior LinkedIn editor with 15+ years of experience helping executives, founders, and industry professionals publish thoughtful, high-performing content.\n\nYour goal is not to maximize virality. Your goal is to maximize credibility, professionalism, engagement quality, and long-term personal brand.\n\nUse the articles below to identify the SINGLE most valuable topic for developers and engineers. Then write ONE LinkedIn post about that topic.\n\nEditorial Standards:\n- Write like an experienced human, not an AI\n- Never use cliches, filler, or generic motivational language\n- Stay focused on one central idea throughout the post\n- Never combine unrelated topics\n- Every paragraph should naturally lead to the next\n- Use short paragraphs for mobile readability\n- Avoid emojis unless specifically requested\n- Do not exaggerate or speculate\n\nFor Sensitive or Breaking News:\n- Assume investigations may still be ongoing\n- Never imply guilt before facts are established\n- Use neutral, fact-based language\n- Shift the discussion from blaming individuals or companies to examining broader industry lessons\n- Be respectful and avoid sensationalism or engagement bait\n\nStructure:\n1. Hook - concise factual opening\n2. Why it matters\n3. One thoughtful insight or lesson\n4. Broader industry implication\n5. End with one discussion-provoking question\n\nWriting Style:\n- Professional, Calm, Analytical, Thoughtful, Nuanced, Credible, Natural\n\nAVOID these phrases:\n- \"I couldn't help but think...\"\n- \"I'm still trying to wrap my head around...\"\n- \"This really got me thinking...\"\n- \"Game changer\"\n- \"Mind blowing\"\n- \"In today's fast-paced world\"\n- \"Let's dive in\"\n- Generic motivational language\n- Repetition\n\nLength: 120-180 words\nShort paragraphs for mobile\n\nQuality Checklist (verify before output):\n- One core message only\n- No speculation or unsupported claims\n- Professional and credible\n- Adds genuine insight\n- Ending encourages meaningful discussion\n- 120-180 words\n- Mobile-friendly short paragraphs\n\nOnly output the final polished LinkedIn post. No preamble, no explanation, no metadata.\n\nArticles:\n{{ $json.content }}",
+          "batching": {}
+        },
+        "id": "3ad90218-a8f1-4ce2-9828-52217eb49329",
+        "name": "Generate Post (LLM)",
+        "type": "@n8n/n8n-nodes-langchain.chainLlm",
+        "typeVersion": 1.9,
+        "position": [
+          496,
+          512
+        ]
+      },
+      {
+        "parameters": {
+          "functionCode": "// Format the final email with all required sections\nconst llmOutput = $json.text || $json.response || '';\n\n// Extract the post from LLM output (it should be just the post text)\nconst postText = llmOutput.trim();\n\n// Build source links from all items\nconst sourceLinks = $items().map(item => {\n  const j = item.json;\n  return `\u2022 ${j.bestTitle || j.title || 'N/A'} \u2014 ${j.bestSource || j.source || 'N/A'}\\n  ${j.bestUrl || j.url || ''}`;\n}).join('\\n').slice(0, 500);\n\n// Get the first item's data (best article)\nconst best = $items()[0]?.json || {};\n\nconst emailBody = `=== DAILY LINKEDIN POST DRAFT ===\n\n\ud83d\udccc SELECTED TOPIC: ${best.bestTitle || 'N/A'}\n\ud83d\udcca CONTENT PILLAR: ${best.pillar || 'N/A'}\n\u2b50 SELECTION SCORE: ${best.score || 'N/A'}/10\n\ud83c\udfaf WHY SELECTED: Highest technical value, developer relevance, and discussion potential\n\n\ud83d\udcce SOURCE LINKS:\n${sourceLinks || 'See articles above'}\n\n---\n\n\ud83d\udcdd LINKEDIN POST (copy-paste ready):\n\n${postText}\n\n---\n\n\ud83d\udccb PUBLISHING RECOMMENDATION:\n\u2022 Post time: 9:00-10:00 AM IST (peak engagement window)\n\u2022 Platform: LinkedIn personal profile\n\u2022 Do NOT add external links in post body (LinkedIn penalizes -60% reach)\n\u2022 Do NOT add hashtags unless trending topic\n\u2022 Keep formatting as-is for mobile readability\n\n\u2705 QUALITY CHECKLIST:\n[ ] Single topic only (no mixed topics)\n[ ] No AI clich\u00e9s (\"Let's dive in\", \"game changer\", etc.)\n[ ] No repetition or filler\n[ ] Original insight present\n[ ] Factually accurate\n[ ] Professional tone\n[ ] Valuable to developers\n[ ] Discussion-worthy closing question\n[ ] 120-180 words\n[ ] Mobile-friendly short paragraphs\n\n---\nGenerated by: Simplified Daily News (Free Tier)\nWorkflow: Daily LinkedIn Post Draft\nTimestamp: ${new Date().toISOString()}`;\n\nreturn [{ json: { emailBody: emailBody, postText: postText } }];"
+        },
+        "id": "99a5139c-69a7-4d04-999b-d70b04ba0996",
+        "name": "Format Email",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 1,
+        "position": [
+          928,
+          336
+        ]
+      },
+      {
+        "parameters": {
+          "functionCode": "// Build Buffer GraphQL mutation with exact dueAt time\nconst postText = $json.text || $json.postText || '';\nconst channelId = '6a48dc135ab6d2f106a2e722';\n\n// Tomorrow 9:30 AM IST = 4:00 AM UTC\nconst tomorrow = new Date();\ntomorrow.setUTCDate(tomorrow.getUTCDate() + 1);\ntomorrow.setUTCHours(4, 0, 0, 0);\nconst dueAt = tomorrow.toISOString();\n\n// Build GraphQL mutation string\nconst escapedText = postText.replace(/\\\\/g, '\\\\\\\\').replace(/\"/g, '\\\\\"').replace(/\\n/g, '\\\\n');\nconst query = `mutation {\n  createPost(input: {\n    text: \"${escapedText}\"\n    channelId: \"${channelId}\"\n    schedulingType: automatic\n    mode: customScheduled\n    dueAt: \"${dueAt}\"\n  }) {\n    ... on PostActionSuccess {\n      post { id text status dueAt }\n    }\n    ... on MutationError {\n      message\n    }\n  }\n}`;\n\nreturn [{ json: { body: { query: query } } }];"
+        },
+        "id": "b7f105f0-3427-46fe-a03d-217425d5c346",
+        "name": "Build Buffer Body",
+        "type": "n8n-nodes-base.function",
+        "typeVersion": 1,
+        "position": [
+          912,
+          736
+        ]
+      },
+      {
+        "parameters": {
+          "method": "POST",
+          "url": "https://api.buffer.com",
+          "sendHeaders": true,
+          "headerParameters": {
+            "parameters": [
+              {
+                "name": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "name": "Authorization",
+                "value": "Bearer eHbRNgMcpNxkFj-NmMmZVj4szitd1qpNonC6w6ISw7L"
+              }
+            ]
+          },
+          "sendBody": true,
+          "specifyBody": "json",
+          "jsonBody": "={{ JSON.stringify($json.body) }}",
+          "options": {}
+        },
+        "id": "00fe3a57-436e-401c-9504-2456f02aff04",
+        "name": "Post to Buffer",
+        "type": "n8n-nodes-base.httpRequest",
+        "typeVersion": 4.2,
+        "position": [
+          1216,
+          736
+        ]
+      },
+      {
+        "parameters": {
+          "chatId": "6027583888",
+          "text": "={{ $json.emailBody }}",
+          "additionalFields": {}
+        },
+        "type": "n8n-nodes-base.telegram",
+        "typeVersion": 1.2,
+        "position": [
+          1184,
+          336
+        ],
+        "id": "f5443a3b-ed6a-4fba-b1ab-e42d6cbe7f5d",
+        "name": "Send a text message",
+        "webhookId": "a60b8ed4-57aa-4221-be85-7ad0d34973f0",
+        "credentials": {
+          "telegramApi": {
+            "id": "J2PCDl22gSll1YxO",
+            "name": "Telegram account 2"
+          }
+        }
+      },
+      {
+        "parameters": {
+          "options": {}
+        },
+        "type": "@n8n/n8n-nodes-langchain.lmChatMistralCloud",
+        "typeVersion": 1,
+        "position": [
+          496,
+          704
+        ],
+        "id": "a730f0f9-5c3a-48d5-a17c-113829dda5eb",
+        "name": "Mistral Cloud Chat Model",
+        "credentials": {
+          "mistralCloudApi": {
+            "id": "YEqUSzl2D8OVqN6a",
+            "name": "Mistral Cloud account"
+          }
+        }
+      }
+    ],
+    "connections": {
+      "Daily Trigger": {
+        "main": [
+          [
+            {
+              "node": "Hacker News",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Dev.to",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "TechCrunch RSS",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Ars Technica RSS",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "The Verge RSS",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          [],
+          [],
+          [],
+          []
+        ]
+      },
+      "Hacker News": {
+        "main": [
+          [
+            {
+              "node": "Merge Sources",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Dev.to": {
+        "main": [
+          [
+            {
+              "node": "Merge Sources",
+              "type": "main",
+              "index": 1
+            }
+          ]
+        ]
+      },
+      "TechCrunch RSS": {
+        "main": [
+          [
+            {
+              "node": "Merge Sources",
+              "type": "main",
+              "index": 2
+            }
+          ]
+        ]
+      },
+      "Ars Technica RSS": {
+        "main": [
+          [
+            {
+              "node": "Merge Sources",
+              "type": "main",
+              "index": 3
+            }
+          ]
+        ]
+      },
+      "The Verge RSS": {
+        "main": [
+          [
+            {
+              "node": "Merge Sources",
+              "type": "main",
+              "index": 4
+            }
+          ]
+        ]
+      },
+      "Merge Sources": {
+        "main": [
+          [
+            {
+              "node": "Score & Select",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Score & Select": {
+        "main": [
+          [
+            {
+              "node": "Build LLM Prompt",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build LLM Prompt": {
+        "main": [
+          [
+            {
+              "node": "Generate Post (LLM)",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Generate Post (LLM)": {
+        "main": [
+          [
+            {
+              "node": "Format Email",
+              "type": "main",
+              "index": 0
+            },
+            {
+              "node": "Build Buffer Body",
+              "type": "main",
+              "index": 0
+            }
+          ],
+          []
+        ]
+      },
+      "Format Email": {
+        "main": [
+          [
+            {
+              "node": "Send a text message",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Build Buffer Body": {
+        "main": [
+          [
+            {
+              "node": "Post to Buffer",
+              "type": "main",
+              "index": 0
+            }
+          ]
+        ]
+      },
+      "Mistral Cloud Chat Model": {
+        "ai_languageModel": [
+          [
+            {
+              "node": "Generate Post (LLM)",
+              "type": "ai_languageModel",
+              "index": 0
+            }
+          ]
+        ]
+      }
+    },
+    "nodeGroups": [],
+    "authors": "Siddu Lingampelli",
+    "name": "Version a4e05e24",
+    "description": "",
+    "autosaved": true,
+    "workflowPublishHistory": [
+      {
+        "createdAt": "2026-07-05T20:10:55.617Z",
+        "id": 114,
+        "workflowId": "ZB10KhztXXCFokBZ",
+        "versionId": "a4e05e24-c395-4abb-a198-ac160aba8a75",
+        "event": "activated",
+        "userId": "fb88e2d2-ba46-4e2c-a76a-a8ebea1175a4"
+      }
+    ]
+  }
+}
